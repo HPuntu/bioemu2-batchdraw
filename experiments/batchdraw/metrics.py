@@ -153,14 +153,23 @@ class Comparison:
         batches, unit, distance = len(x), reference.unit, reference.distance
         self.within = [distance(b, b) / unit for b in x]
         # Samples of different batches are independent.
-        self.between = np.mean(
-            [distance(x[a], x[b]).mean() / unit for a in range(batches) for b in range(a)]
-        )
+        pairs = np.full((batches, batches), np.nan)
+        for a in range(batches):
+            for b in range(a):
+                pairs[a, b] = distance(x[a], x[b]).mean() / unit
+        self.between = np.nanmean(pairs)
         self.marginal = 0.0
         if not is_reference:
             cross = np.mean([distance(b, reference.x).mean() / unit for b in x])
             self.marginal = 2 * cross - self.between - 1.0
-        self.clumping = self.between - np.mean([mean_within(d) for d in self.within])
+        inside = np.array([mean_within(d) for d in self.within])
+        self.clumping = self.between - inside.mean()
+        # Jackknife standard error: recompute the clumping with each batch left out in turn.
+        self.clumping_error = float("nan")
+        if batches > 2:
+            kept = [np.delete(np.arange(batches), i) for i in range(batches)]
+            values = [np.nanmean(pairs[np.ix_(k, k)]) - inside[k].mean() for k in kept]
+            self.clumping_error = float(np.std(values) * np.sqrt(batches - 1))
 
     def similarity(self, level: np.ndarray) -> dict[int, float]:
         """How much closer pairs are than independent ones, by the level where they separated."""
@@ -297,7 +306,7 @@ def errors(compared: Comparison, reference: Reference, size: int) -> dict[str, f
     marginal, clumping, noise = compared.marginal, compared.clumping, reference.noise(size)
     total = (marginal + clumping) / noise
     row = {"diversity": compared.between - clumping, "marginal": marginal, "clumping": clumping}
-    return row | {"noise": noise, "score": total}
+    return row | {"noise": noise, "score": total, "clumping_error": compared.clumping_error}
 
 
 def predict(
