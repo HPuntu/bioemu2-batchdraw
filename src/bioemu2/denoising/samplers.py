@@ -12,6 +12,7 @@ from bioemu2.denoising.steering.edm_fkc import Reheat, WeightUpdate, edm_fkc_sam
 from bioemu2.denoising.steering.edm_steered import edm_steered_sampler
 from bioemu2.denoising.steering.feats import Tracker
 from bioemu2.denoising.steering.potentials import Potential, get_default_potentials
+from bioemu2.denoising.tree import batchdraw_tree_sampler
 from bioemu2.model import InferenceModel
 from bioemu2.structure import BatchAllAtomStructure
 
@@ -178,27 +179,23 @@ class FKCSampler(Sampler):
         )
 
 
-from bioemu2.denoising.tree import batchdraw_tree_sampler
-
 @dataclass(kw_only=True)
 class BatchDrawTreeSampler(Sampler):
-    """ 
-    Equilibrium-only sampler for fast batch sampling of 
+    """
+    Equilibrium-only sampler for fast batch sampling of
     multiple independent(ish) draws of a single system using
     a tree-based approach to reduce the number of score model
     evaluations.
 
-    At high noise only a few copied independent draws are needed 
+    At high noise only a few copied independent draws are needed
     to capture the diversity of the posterior distribution. As
-    denoiser schedules progress to lower noise, the number of 
-    score evaluations are increased. Churn and step scale are 
-    calibrated to keep the spread of the default 200-step 
-    EDM schedule. The number of independent draws is 
+    denoiser schedules progress to lower noise, the number of
+    score evaluations are increased. The number of independent draws is
     determined by a rule set derived from empirical studies.
 
     See ``docs/batchdraw-sampling.md`` for more information.
-    
-    Overall speed ups from this reduced number of score 
+
+    Overall speed ups from this reduced number of score
     evaluations can be 6-7x faster depending on batch size.
 
     Args:
@@ -208,12 +205,14 @@ class BatchDrawTreeSampler(Sampler):
         rho: Schedule exponent; lower values spend more steps at high noise.
     """
 
-    num_steps: int = 200 # the default total ode integration steps from pure 
-    rho: int = 7
+    num_steps: int = 64  # empirically verified
+    rho: int = 5
+    gamma_0: float = 0.8
+    step_scale: float = 1.0
 
-    # LEVELS 
+    # LEVELS
     # ---------
-    # below values are empirically derived levels for 200-step EDM schedule with rho=7
+    # below values are empirically derived levels for 64-step EDM schedule with rho=5
     # finetune parameters here for different number of steps or different rho values
     levels: tuple[tuple[float, int], ...] = ((100.0, 32), (20.0, 80))
     # ---------
@@ -247,6 +246,4 @@ class BatchDrawTreeSampler(Sampler):
         )
 
 
-
-
-__all__ = ["EDMSampler", "FKCSampler", "GuidedFKSampler", "Sampler"]
+__all__ = ["EDMSampler", "FKCSampler", "GuidedFKSampler", "Sampler", "BatchDrawTreeSampler"]
