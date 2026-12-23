@@ -15,7 +15,8 @@ import torch
 
 from bioemu2.denoising import cp_sync
 from bioemu2.denoising.edm import edm_sample_schedule
-
+from bioemu2.denoising.augmentation import augment_coordinates
+from bioemu2.denoising.rigid_align import weighted_rigid_align
 from bioemu2.biomoa.models.score_model import TrunkEmbeddings
 from bioemu2.context_parallel.models.score_model import CPTrunkEmbeddings
 from bioemu2.model import InferenceModel
@@ -107,4 +108,43 @@ def batchdraw_tree_sampler(
         (widths[0], num_atoms, 3), device=device, dtype=batch.coords.dtype
     )
 
-    raise NotImplementedError("step loop")
+    for sigma_tm, sigma_t, width in zip(sigmas[:-1], sigmas[1:], widths):
+
+        # 1. widen the tree: copy trajectories in turn until there are `width` of them
+        if width > coords.shape[0]:
+            coords = coords[torch.arange(width, device=device) % coords.shape[0]]
+        atom_mask = batch.atom_mask.expand(width, -1)
+        
+        # Standard EDM routine (from edm.py)
+        # ----------------------------------
+        # 2. randomly rotate and translate each trajectory
+        rotation, translation = cp_sync.random_augmentation(
+            width, device=device, dtype=coords.dtype
+        )
+        coords = augment_coordinates(coords, rotation, translation, atom_mask)
+
+        # 3. churn: add fresh noise, which is what separates the copies
+        t_hat = sigma_tm * (1 + gamma_0) if sigma_t > _GAMMA_MIN else sigma_tm
+        noise_std = math.sqrt(t_hat**2 - sigma_tm**2)
+        noisy = coords + noise_std * cp_sync.randn(tuple(coords.shape), device=device)
+
+        # 4. predict the clean structures
+        with torch.no_grad():
+            denoised = score_model.denoise(
+                context=context,
+                trunk_embeddings=trunk_embeddings,
+                coords=noisy,
+                sigmas=torch.full((width,), t_hat, device=device),
+            ).denoised_coords
+
+        # 5. align the noisy structures to the predictions
+        with torch.autocast("cuda", enabled=False):
+            aligned, _, _ = weighted_rigid_align(
+                noisy.float(), denoised.float(), atom_mask.float(), atom_mask.float()
+            )
+        noisy = aligned.to(denoised)
+
+        # 6. step down from t_hat to sigma_t
+        coords = noisy + step_scale * (sigma_t - t_hat) * (noisy - denoised) / t_hat
+        
+    return batch.replace(coords=coords)
