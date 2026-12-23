@@ -14,6 +14,8 @@ CACHE=${CACHE:-/data/stat-opig/kebl8116/bioemu2_fast/cache_land}
 OUT=${OUT:-runs}
 PROTEINS=(trpcage bba villin_hp35 gb1 ubiquitin calmodulin t4_lysozyme)
 PROTEIN=${PROTEINS[$SLURM_ARRAY_TASK_ID]}
+ENERGY=--energy
+if [ "$EXPERIMENT" = exp2 ]; then ENERGY=; fi  # would nearly double its sampling time
 
 source ~/.bashrc
 source ~/hpc_env.sh
@@ -24,4 +26,4 @@ export PYTHONPATH=$PWD/src
 
 echo "$EXPERIMENT $PROTEIN on $(hostname), commit $(git rev-parse --short HEAD)"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-python "experiments/batchdraw/$EXPERIMENT.py" "$CACHE" "$OUT" "$PROTEIN" --energy --sample-only
+python "experiments/batchdraw/$EXPERIMENT.py" "$CACHE" "$OUT" "$PROTEIN" $ENERGY --sample-only

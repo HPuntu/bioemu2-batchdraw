@@ -48,8 +48,13 @@ class Run:
     @property
     def default_schedule(self) -> bool:
         """Whether each single sample follows exactly the default sampler's distribution."""
-        knobs = getattr(self.sampler, "gamma_0", 0.8), getattr(self.sampler, "step_scale", 1.0)
-        return (self.steps, self.rho, *knobs) == (200, 7, 0.8, 1.0)
+        step_scale = getattr(self.sampler, "step_scale", 1.0)
+        return (self.steps, self.rho, self.gamma_0, step_scale) == (200, 7, 0.8, 1.0)
+
+    @property
+    def gamma_0(self) -> float:
+        """Churn: each step first raises the noise level by this fraction."""
+        return getattr(self.sampler, "gamma_0", 0.8)
 
 
 def default(size: int = 200, batches: int = 4) -> Run:

@@ -9,6 +9,9 @@ mean distance between two default samples. The error expected of one batch split
 ``noise`` is how far a default batch of the same size strays by chance, and
 ``score = (marginal + clumping) / noise``. Below 1, the error is smaller than that chance variation.
 ``diversity`` is the mean distance between two samples of one batch; the default sampler has 1.
+
+Clumping averages away when independent batches are pooled, but the marginal error does not, so it has
+a limit of its own, ``MARGINAL_LIMIT``.
 """
 
 import csv
@@ -31,6 +34,7 @@ from bioemu2.physicality import check_allatom_physicality
 SIZES = (50, 100, 200)  # batch sizes to predict
 WIDTHS = (1, 2, 4, 8, 16, 32, 80)  # widths to try at each ladder level
 STARTS = (1, 2, 4, 8, 16, 32)  # first widths to try for each shape
+MARGINAL_LIMIT = 0.2  # of the noise at batch 200, so hidden in up to 200 / 0.2 = 1,000 samples
 Tables = dict[str, list[dict]]
 
 
@@ -128,10 +132,14 @@ class Reference:
         self.x, size = np.concatenate(list(x)), x.shape[1]
         d, rng, values = self.distance(self.x, self.x), np.random.default_rng(0), []
         self.unit = mean_within(d)
+        total, rest = d.sum(), len(d) - size
         for _ in range(draws):
-            a, b = np.split(rng.permutation(len(d)), [size])
-            inside = mean_within(d[np.ix_(a, a)]) + mean_within(d[np.ix_(b, b)])
-            values.append(2 * d[np.ix_(a, b)].mean() - inside)
+            a = rng.permutation(len(d))[:size]
+            within = d[np.ix_(a, a)].sum()
+            across = d[a].sum() - within
+            others = total - within - 2 * across
+            inside = within / (size * (size - 1)) + others / (rest * (rest - 1))
+            values.append(2 * across / (size * rest) - inside)
         self._noise = np.std(values) / self.unit / (1 / size + 1 / (len(d) - size))
 
     def noise(self, size: int) -> float:
@@ -218,6 +226,7 @@ def score(protein: str, runs: Iterable[Samples], tables: Tables) -> None:
             references = {name: Reference(name, x) for name, x in metrics.items()}
         run = samples.run
         key = {"protein": protein, "run": run.name.strip("-"), "steps": run.steps, "rho": run.rho}
+        key |= {"gamma_0": run.gamma_0}
         checks = geometry(samples)
         for batch in range(run.batches):
             row = {"batch": batch, "size": run.size, "seconds": samples.seconds[batch]}
@@ -335,11 +344,40 @@ def write(tables: Tables, folder: Path) -> None:
                 )
 
 
+def marginals(tables: Tables) -> set[str]:
+    """Print the marginal error of each schedule, and return the schedules that exceed the limit.
+
+    The limit applies to each metric averaged over proteins: single values are too noisy, with a
+    standard deviation of about 0.1 even for a perfect schedule. The default schedule has no marginal
+    error, so its measured value shows the noise.
+    """
+    exact = {row["run"] for row in tables["frontier"] if row["marginal"] == 0.0}
+    ladders = dict.fromkeys(row["run"] for row in tables["frontier"])
+    biased = set()
+    print(f"\nMarginal error over noise at batch 200; limit {MARGINAL_LIMIT:g} on the protein mean")
+    print(f"{'run':<34}{'worst mean':>12}{'worst single':>14}")
+    for run in ladders:
+        values = defaultdict(list)
+        for row in tables["errors"]:
+            if row["run"] == run:
+                values[row["metric"]].append(row["marginal"] / row["noise"])
+        mean = max(np.mean(x) for x in values.values())
+        single = max(max(x) for x in values.values())
+        if run not in exact and mean > MARGINAL_LIMIT:
+            biased.add(run)
+        note = "exact, shows noise" if run in exact else "too large" if run in biased else "ok"
+        print(f"{run:<34}{mean:>12.3f}{single:>14.3f}  {note}")
+    return biased
+
+
 def summarise(tables: Tables, limit: float = 1.0) -> None:
-    """Print the fastest tree whose worst score over all metrics and proteins is below ``limit``."""
+    """Print the fastest tree whose worst score over all metrics and proteins is below ``limit``.
+
+    Its schedule must also keep the marginal error below ``MARGINAL_LIMIT``.
+    """
     print("\nMeasured, averaged over batches and proteins (ladders: pooled batches)")
     print(
-        f"{'run':<22}{'valid':>8}{'clashes':>9}{'RMSD ratio':>12}{'RMSF ratio':>12}{'RMSF r':>8}{'RMSF RMSE':>11}"
+        f"{'run':<34}{'valid':>8}{'clashes':>9}{'RMSD ratio':>12}{'RMSF ratio':>12}{'RMSF r':>8}{'RMSF RMSE':>11}"
     )
     for run in dict.fromkeys(row["run"] for row in tables["batches"]):
         checks = [row for row in tables["batches"] if row["run"] == run]
@@ -351,22 +389,23 @@ def summarise(tables: Tables, limit: float = 1.0) -> None:
             for name in ("rmsd_ratio", "rmsf_ratio", "rmsf_pearson", "rmsf_rmse")
         )
         print(
-            f"{run:<22}{valid:>8.1%}{clashes:>9.2f}{spread:>12.3f}{flex:>12.3f}{r:>8.3f}{rmse:>11.3f}"
+            f"{run:<34}{valid:>8.1%}{clashes:>9.2f}{spread:>12.3f}{flex:>12.3f}{r:>8.3f}{rmse:>11.3f}"
         )
 
+    biased = marginals(tables)
     worst: dict[tuple, float] = defaultdict(lambda: -np.inf)
     speeds = {}
     for row in tables["frontier"]:
         widths = tuple(value for name, value in row.items() if name.startswith("width_"))
-        plan = (row["size"], row["steps"], row["rho"], row["shape"], widths)
+        plan = (row["size"], row["run"], row["shape"], widths)
         worst[plan], speeds[plan] = max(worst[plan], row["score"]), row["speedup"]
     print(f"\nFastest setting with every score below {limit:g}")
     print("widths are above", ", ".join(f"{sigma:g}" for sigma, _ in LADDER), "angstroms")
     for size in SIZES:
-        passing = [plan for plan in worst if plan[0] == size and worst[plan] < limit]
+        passing = [p for p in worst if p[0] == size and p[1] not in biased and worst[p] < limit]
         if not passing:
             print(f"  batch {size}: none")
             continue
         best = max(passing, key=lambda plan: speeds[plan])
-        _, steps, rho, shape, widths = best
-        print(f"  batch {size}: {speeds[best]:.2f}x  {steps} steps, rho {rho}, {shape} {widths}")
+        _, run, shape, widths = best
+        print(f"  batch {size}: {speeds[best]:.2f}x  {run}, {shape} {widths}")

@@ -1,9 +1,9 @@
-"""Experiment 2: how few steps can we take, and at which rho?
+"""Experiment 2: how few steps can we take, at which rho, and with how much churn?
 
     python exp2.py CACHE OUT [PROTEIN ...] [--energy]
 
-Runs one ladder per schedule, so every schedule is combined with every tree. Use the same OUT as
-experiment 1 to reuse its samples. Tables go to OUT/exp2/.
+Runs one ladder per setting, so every setting is combined with every tree. Use the same OUT as
+experiment 1 to reuse its samples, but not while it is still sampling. Tables go to OUT/exp2/.
 """
 
 from collections import defaultdict
@@ -11,10 +11,12 @@ from collections import defaultdict
 import metrics
 import sampling
 
-SCHEDULES = [(200, 7), (100, 7), (64, 5), (64, 7), (48, 5), (48, 7), (32, 5), (32, 7)]
+SCHEDULES = [(200, 7), (100, 7), (64, 7), (64, 5), (48, 5), (32, 5)]  # default churn, gamma_0 0.8
+LOW_CHURN = [(64, 5), (48, 5), (32, 5)]  # gamma_0 0.4
 RUNS = [
-    sampling.default(size=200, batches=8),
+    sampling.default(size=200, batches=16),
     *(sampling.ladder(steps, rho, batches=16) for steps, rho in SCHEDULES),
+    *(sampling.ladder(steps, rho, batches=16, gamma_0=0.4) for steps, rho in LOW_CHURN),
 ]
 
 
