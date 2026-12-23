@@ -22,13 +22,15 @@ import mdtraj
 import numpy as np
 import torch
 from sampling import LADDER, Run, Samples
+from widths import SHAPES, staged_widths
 
 from bioemu2.denoising.edm import edm_sample_schedule
 from bioemu2.denoising.tree import tree_widths
 from bioemu2.physicality import check_allatom_physicality
 
 SIZES = (50, 100, 200)  # batch sizes to predict
-WIDTHS = (4, 8, 16, 32, 80)  # widths to try at each ladder level
+WIDTHS = (1, 2, 4, 8, 16, 32, 80)  # widths to try at each ladder level
+STARTS = (1, 2, 4, 8, 16, 32)  # first widths to try for each shape
 Tables = dict[str, list[dict]]
 
 
@@ -176,15 +178,21 @@ def separation(widths: Sequence[int]) -> np.ndarray:
 
 
 @cache
-def trees() -> list[tuple[int, tuple[int, ...], dict[int, float]]]:
-    """Every tree that changes width only at ladder levels, with its share of pairs per level."""
+def trees() -> list[tuple[int, str, tuple[int, ...], dict[int, float]]]:
+    """Trees that change width only at ladder levels, with their share of pairs per level.
+
+    Shape "grid" is every non-decreasing choice from ``WIDTHS``; the others follow a formula.
+    """
     found = []
     for size in SIZES:
         options = [width for width in WIDTHS if width < size] + [size]
-        for widths in combinations_with_replacement(options, len(LADDER)):
+        stages = len(LADDER)
+        plans = [("grid", x) for x in combinations_with_replacement(options, stages)]
+        plans += [(s, staged_widths(s, first, size, stages)) for s in SHAPES for first in STARTS]
+        for shape, widths in plans:
             levels, counts = np.unique(separation([*widths, size]), return_counts=True)
             shares = {int(k): c / (size * (size - 1)) for k, c in zip(levels, counts) if k}
-            found.append((size, widths, shares))
+            found.append((size, shape, widths, shares))
     return found
 
 
@@ -248,6 +256,7 @@ def flexibility(
     for batch, x, others in groups:
         found, expected = rmsf(x), rmsf(others)
         row = {"batch": batch, "samples": len(x), "rmsf_pearson": pearson(found, expected)}
+        row |= {"rmsf_rmse": float(np.sqrt(((found - expected) ** 2).mean()))}
         row |= {"rmsf_ratio": found.mean() / expected.mean()}
         spread = mean_within(pair_rmsds(x, x))
         row |= {"rmsd": spread, "rmsd_default": reference.unit}
@@ -297,11 +306,13 @@ def predict(
     # the marginal error is zero; the measured value, in the errors table, is only a control.
     marginal = 0.0 if run.default_schedule else compared.marginal
     between = 1.0 if run.default_schedule else compared.between
-    for size, widths, shares in trees():
+    for size, shape, widths, shares in trees():
         levels = tuple((sigma, width) for (sigma, _), width in zip(LADDER, widths))
         clumping = sum(share * smooth[k] for k, share in shares.items())
         noise = reference.noise(size)
-        row = {"size": size} | {f"width_{sigma:g}": width for sigma, width in levels}
+        row = {"size": size, "shape": shape} | {
+            f"width_{sigma:g}": width for sigma, width in levels
+        }
         row |= {"speedup": speedup(run.steps, run.rho, size, levels)}
         row |= {"diversity": between - clumping}
         row |= {"marginal": marginal, "clumping": clumping, "noise": noise}
@@ -327,23 +338,27 @@ def write(tables: Tables, folder: Path) -> None:
 def summarise(tables: Tables, limit: float = 1.0) -> None:
     """Print the fastest tree whose worst score over all metrics and proteins is below ``limit``."""
     print("\nMeasured, averaged over batches and proteins (ladders: pooled batches)")
-    print(f"{'run':<16}{'valid':>8}{'clashes':>9}{'RMSD ratio':>12}{'RMSF ratio':>12}{'RMSF r':>8}")
+    print(
+        f"{'run':<22}{'valid':>8}{'clashes':>9}{'RMSD ratio':>12}{'RMSF ratio':>12}{'RMSF r':>8}{'RMSF RMSE':>11}"
+    )
     for run in dict.fromkeys(row["run"] for row in tables["batches"]):
         checks = [row for row in tables["batches"] if row["run"] == run]
         found = [row for row in tables["ensembles"] if row["run"] == run]
         found = [row for row in found if row["batch"] != "all"] or found
         valid, clashes = (np.mean([row[name] for row in checks]) for name in ("valid", "clashes"))
-        spread, flex, r = (
+        spread, flex, r, rmse = (
             np.mean([row[name] for row in found])
-            for name in ("rmsd_ratio", "rmsf_ratio", "rmsf_pearson")
+            for name in ("rmsd_ratio", "rmsf_ratio", "rmsf_pearson", "rmsf_rmse")
         )
-        print(f"{run:<16}{valid:>8.1%}{clashes:>9.2f}{spread:>12.3f}{flex:>12.3f}{r:>8.3f}")
+        print(
+            f"{run:<22}{valid:>8.1%}{clashes:>9.2f}{spread:>12.3f}{flex:>12.3f}{r:>8.3f}{rmse:>11.3f}"
+        )
 
     worst: dict[tuple, float] = defaultdict(lambda: -np.inf)
     speeds = {}
     for row in tables["frontier"]:
         widths = tuple(value for name, value in row.items() if name.startswith("width_"))
-        plan = (row["size"], row["steps"], row["rho"], widths)
+        plan = (row["size"], row["steps"], row["rho"], row["shape"], widths)
         worst[plan], speeds[plan] = max(worst[plan], row["score"]), row["speedup"]
     print(f"\nFastest setting with every score below {limit:g}")
     print("widths are above", ", ".join(f"{sigma:g}" for sigma, _ in LADDER), "angstroms")
@@ -353,5 +368,5 @@ def summarise(tables: Tables, limit: float = 1.0) -> None:
             print(f"  batch {size}: none")
             continue
         best = max(passing, key=lambda plan: speeds[plan])
-        _, steps, rho, widths = best
-        print(f"  batch {size}: {speeds[best]:.2f}x  {steps} steps, rho {rho}, widths {widths}")
+        _, steps, rho, shape, widths = best
+        print(f"  batch {size}: {speeds[best]:.2f}x  {steps} steps, rho {rho}, {shape} {widths}")

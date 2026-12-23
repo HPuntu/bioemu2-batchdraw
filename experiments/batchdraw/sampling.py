@@ -30,7 +30,7 @@ PROTEINS = ("trpcage", "bba", "villin_hp35", "gb1", "ubiquitin", "calmodulin", "
 
 # (noise level in angstroms, width above it). Roughly doubles, so a batch of 200 contains pairs of
 # samples that separated at every level.
-LADDER = ((400.0, 6), (200.0, 12), (100.0, 25), (50.0, 50), (20.0, 100))
+LADDER = ((100.0, 6), (50.0, 12), (20.0, 25), (10.0, 50), (5.0, 100))
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,10 @@ def tree(
 
 def ladder(steps: int = 200, rho: int = 7, batches: int = 16, **knobs: Any) -> Run:
     """The tree from which every other tree with this schedule is predicted."""
-    name = "-".join(["ladder", *map(str, (steps, rho, *(f"{k}={v}" for k, v in knobs.items())))])
+    span = f"{LADDER[0][0]:g}to{LADDER[-1][0]:g}"
+    name = "-".join(
+        ["ladder", span, *map(str, (steps, rho, *(f"{k}={v}" for k, v in knobs.items())))]
+    )
     return tree(f"{name}-", steps, rho, 2 * LADDER[-1][1], batches, levels=LADDER, **knobs)
 
 
@@ -205,4 +208,5 @@ def arguments(description: str | None) -> argparse.Namespace:
     parser.add_argument("proteins", nargs="*", default=PROTEINS)
     parser.add_argument("--chunk", type=int, default=100, help="lower it if memory runs out")
     parser.add_argument("--energy", action="store_true", help="also compute network energies")
+    parser.add_argument("--sample-only", action="store_true", help="skip scoring, for array jobs")
     return parser.parse_args()

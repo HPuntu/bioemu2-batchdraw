@@ -23,9 +23,12 @@ def main() -> None:
     lab = sampling.Lab(args.cache, args.out, args.chunk)
     for protein in args.proteins:
         lab.sample(protein, RUNS, energy=args.energy)
+        if args.sample_only:
+            continue
         metrics.score(protein, (lab.load(protein, run) for run in RUNS), tables)
         metrics.write(tables, args.out / "exp2")
-    metrics.summarise(tables)
+    if not args.sample_only:
+        metrics.summarise(tables)
 
 
 if __name__ == "__main__":
