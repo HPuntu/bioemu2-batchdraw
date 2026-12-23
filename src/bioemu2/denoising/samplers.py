@@ -178,4 +178,75 @@ class FKCSampler(Sampler):
         )
 
 
+from bioemu2.denoising.tree import batchdraw_tree_sampler
+
+@dataclass(kw_only=True)
+class BatchDrawTreeSampler(Sampler):
+    """ 
+    Equilibrium-only sampler for fast batch sampling of 
+    multiple independent(ish) draws of a single system using
+    a tree-based approach to reduce the number of score model
+    evaluations.
+
+    At high noise only a few copied independent draws are needed 
+    to capture the diversity of the posterior distribution. As
+    denoiser schedules progress to lower noise, the number of 
+    score evaluations are increased. Churn and step scale are 
+    calibrated to keep the spread of the default 200-step 
+    EDM schedule. The number of independent draws is 
+    determined by a rule set derived from empirical studies.
+
+    See ``docs/batchdraw-sampling.md`` for more information.
+    
+    Overall speed ups from this reduced number of score 
+    evaluations can be 6-7x faster depending on batch size.
+
+    Args:
+        num_steps: Denoising steps from pure noise.
+        levels: ``(sigma, width)`` pairs with decreasing noise level ``sigma`` in angstroms:
+            ``width`` trajectories are denoised above ``sigma``, and all samples below the last one.
+        rho: Schedule exponent; lower values spend more steps at high noise.
+    """
+
+    num_steps: int = 200 # the default total ode integration steps from pure 
+    rho: int = 7
+
+    # LEVELS 
+    # ---------
+    # below values are empirically derived levels for 200-step EDM schedule with rho=7
+    # finetune parameters here for different number of steps or different rho values
+    levels: tuple[tuple[float, int], ...] = ((100.0, 32), (20.0, 80))
+    # ---------
+
+    def __post_init__(self) -> None:
+        sigmas = [sigma for sigma, _ in self.levels]
+        widths = [width for _, width in self.levels]
+        if sigmas != sorted(sigmas, reverse=True) or widths != sorted(widths):
+            raise ValueError("levels must have decreasing sigma and non-decreasing width.")
+        if any(width < 1 for width in widths):
+            raise ValueError("Every tree width must be at least 1.")
+        if sigmas and sigmas[-1] < 2.0:
+            # Copies separate only through churn, which stops at 1 angstrom.
+            raise ValueError("The last level must be at 2 angstroms or above.")
+
+    def __call__(
+        self,
+        *,
+        batch: BatchAllAtomStructure,
+        score_model: InferenceModel[TrunkEmbeddings | CPTrunkEmbeddings],
+        trunk_embeddings: TrunkEmbeddings | CPTrunkEmbeddings,
+        batch_size: int,
+        tracker: Tracker | None = None,
+    ) -> BatchAllAtomStructure:
+        return batchdraw_tree_sampler(
+            batch=batch,
+            score_model=score_model,
+            trunk_embeddings=trunk_embeddings,
+            multiplicity=batch_size,
+            **vars(self),
+        )
+
+
+
+
 __all__ = ["EDMSampler", "FKCSampler", "GuidedFKSampler", "Sampler"]
