@@ -15,7 +15,7 @@ OUT=${OUT:-runs}
 PROTEINS=(trpcage bba villin_hp35 gb1 ubiquitin calmodulin t4_lysozyme)
 PROTEIN=${PROTEINS[$SLURM_ARRAY_TASK_ID]}
 ENERGY=--energy
-if [ "$EXPERIMENT" = exp2 ]; then ENERGY=; fi  # would nearly double its sampling time
+if [ "$EXPERIMENT" != exp1 ]; then ENERGY=; fi  # would nearly double its sampling time
 
 source ~/.bashrc
 source ~/hpc_env.sh

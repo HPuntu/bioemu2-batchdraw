@@ -27,7 +27,6 @@ import torch
 from sampling import LADDER, Run, Samples
 from widths import SHAPES, staged_widths
 
-from bioemu2.denoising.edm import edm_sample_schedule
 from bioemu2.denoising.tree import tree_widths
 from bioemu2.physicality import check_allatom_physicality
 
@@ -214,10 +213,9 @@ def trees() -> list[tuple[int, str, tuple[int, ...], dict[int, float]]]:
 
 
 @cache
-def speedup(steps: int, rho: int, size: int, levels: tuple[tuple[float, int], ...]) -> float:
+def speedup(sigmas: tuple[float, ...], size: int, levels: tuple[tuple[float, int], ...]) -> float:
     """Structures denoised by the default sampler, relative to this tree."""
-    sigmas = edm_sample_schedule(steps, device=torch.device("cpu"), rho=rho).tolist()[:-1]
-    return 200 * size / sum(tree_widths(sigmas, size, levels))
+    return 200 * size / sum(tree_widths(list(sigmas[:-1]), size, levels))
 
 
 # ------------------------------------------------------------------------------------ result tables
@@ -331,7 +329,7 @@ def predict(
         row = {"size": size, "shape": shape} | {
             f"width_{sigma:g}": width for sigma, width in levels
         }
-        row |= {"speedup": speedup(run.steps, run.rho, size, levels)}
+        row |= {"speedup": speedup(run.sigmas, size, levels)}
         row |= {"diversity": between - clumping}
         row |= {"marginal": marginal, "clumping": clumping, "noise": noise}
         row |= {"score": (marginal + clumping) / noise}
@@ -379,11 +377,8 @@ def marginals(tables: Tables) -> set[str]:
     return biased
 
 
-def summarise(tables: Tables, limit: float = 1.0) -> None:
-    """Print the fastest tree whose worst score over all metrics and proteins is below ``limit``.
-
-    Its schedule must also keep the marginal error below ``MARGINAL_LIMIT``.
-    """
+def measured(tables: Tables) -> None:
+    """Print validity, diversity and flexibility of each run."""
     print("\nMeasured, averaged over batches and proteins (ladders: pooled batches)")
     print(
         f"{'run':<34}{'valid':>8}{'clashes':>9}{'RMSD ratio':>12}{'RMSF ratio':>12}{'RMSF r':>8}{'RMSF RMSE':>11}"
@@ -401,6 +396,13 @@ def summarise(tables: Tables, limit: float = 1.0) -> None:
             f"{run:<34}{valid:>8.1%}{clashes:>9.2f}{spread:>12.3f}{flex:>12.3f}{r:>8.3f}{rmse:>11.3f}"
         )
 
+
+def summarise(tables: Tables, limit: float = 1.0) -> None:
+    """Print the fastest tree whose worst score over all metrics and proteins is below ``limit``.
+
+    Its schedule must also keep the marginal error below ``MARGINAL_LIMIT``.
+    """
+    measured(tables)
     biased = marginals(tables)
     worst: dict[tuple, float] = defaultdict(lambda: -np.inf)
     speeds = {}

@@ -216,8 +216,11 @@ class BatchDrawTreeSampler(Sampler):
     # finetune parameters here for different number of steps or different rho values
     levels: tuple[tuple[float, int], ...] = ((100.0, 32), (20.0, 80))
     # ---------
+    sigmas: tuple[float, ...] | None = None  # overrides num_steps and rho; ends in 0
 
     def __post_init__(self) -> None:
+        if self.sigmas is not None and (self.sigmas[-1] != 0 or any(a <= b for a, b in zip(self.sigmas, self.sigmas[1:]))):
+            raise ValueError("sigmas must decrease and end in 0.")
         sigmas = [sigma for sigma, _ in self.levels]
         widths = [width for _, width in self.levels]
         if sigmas != sorted(sigmas, reverse=True) or widths != sorted(widths):

@@ -21,6 +21,7 @@ import torch
 
 from bioemu2 import EDMSampler, Protein, System, load_model
 from bioemu2.biomoa.models.score_model import TrunkEmbeddings
+from bioemu2.denoising.edm import edm_sample_schedule
 from bioemu2.denoising.rigid_align import weighted_rigid_align
 from bioemu2.denoising.samplers import BatchDrawTreeSampler, Sampler
 from bioemu2.structure.preparation import prepare_sampling_inputs
@@ -31,6 +32,30 @@ PROTEINS = ("trpcage", "bba", "villin_hp35", "gb1", "ubiquitin", "calmodulin", "
 # (noise level in angstroms, width above it). Roughly doubles, so a batch of 200 contains pairs of
 # samples that separated at every level.
 LADDER = ((100.0, 6), (50.0, 12), (20.0, 25), (10.0, 50), (5.0, 100))
+
+REGIONS = (119, 41, 40)  # default steps above 20 angstroms, from 20 to 1, and below 1
+
+
+def default_sigmas(steps: int = 200, rho: int = 7) -> tuple[float, ...]:
+    """Noise levels of BioEmu2's own schedule, in angstroms, ending in 0."""
+    return tuple(edm_sample_schedule(steps, device=torch.device("cpu"), rho=rho).tolist())
+
+
+def thinned(*steps: int) -> tuple[float, ...]:
+    """The default noise levels with only this many steps in each of ``REGIONS``.
+
+    The regions keep their borders, and the steps inside one stay spaced like the default ones.
+    """
+    top, bottom = (sigma ** (1 / 7) for sigma in (default_sigmas()[0], default_sigmas()[-2]))
+    borders = np.cumsum([0, *REGIONS])
+    index = [
+        np.linspace(start, end, count, endpoint=False)
+        for start, end, count in zip(borders[:2], borders[1:3], steps[:2])
+    ]
+    # The very last step goes from the lowest noise level to 0.
+    index.append(np.linspace(borders[2], borders[3] - 1, steps[2]))
+    sigmas = (top + np.concatenate(index) / (borders[3] - 1) * (bottom - top)) ** 7
+    return (*sigmas.tolist(), 0.0)
 
 
 @dataclass(frozen=True)
@@ -49,7 +74,13 @@ class Run:
     def default_schedule(self) -> bool:
         """Whether each single sample follows exactly the default sampler's distribution."""
         step_scale = getattr(self.sampler, "step_scale", 1.0)
-        return (self.steps, self.rho, self.gamma_0, step_scale) == (200, 7, 0.8, 1.0)
+        custom = getattr(self.sampler, "sigmas", None) is not None
+        return not custom and (self.steps, self.rho, self.gamma_0, step_scale) == (200, 7, 0.8, 1.0)
+
+    @property
+    def sigmas(self) -> tuple[float, ...]:
+        """Noise levels of this run, in angstroms, ending in 0."""
+        return getattr(self.sampler, "sigmas", None) or default_sigmas(self.steps, self.rho)
 
     @property
     def gamma_0(self) -> float:
@@ -65,7 +96,12 @@ def default(size: int = 200, batches: int = 4) -> Run:
 def tree(
     name: str, steps: int = 200, rho: int = 7, size: int = 200, batches: int = 4, **knobs: Any
 ):
-    """A tree sampler. ``knobs`` are ``levels``, ``gamma_0`` and ``step_scale``."""
+    """A tree sampler. ``knobs`` are ``levels``, ``gamma_0``, ``step_scale`` and ``sigmas``.
+
+    ``sigmas`` replaces the schedule given by ``steps`` and ``rho``.
+    """
+    if knobs.get("sigmas"):
+        steps = len(knobs["sigmas"]) - 1
     sampler = BatchDrawTreeSampler(num_steps=steps, rho=rho, **knobs)
     return Run(name, sampler, size, batches, steps, rho, sampler.levels)
 
@@ -77,6 +113,13 @@ def ladder(steps: int = 200, rho: int = 7, batches: int = 16, **knobs: Any) -> R
         ["ladder", span, *map(str, (steps, rho, *(f"{k}={v}" for k, v in knobs.items())))]
     )
     return tree(f"{name}-", steps, rho, 2 * LADDER[-1][1], batches, levels=LADDER, **knobs)
+
+
+def thinned_ladder(*steps: int, batches: int = 16) -> Run:
+    """The ladder on a ``thinned`` schedule."""
+    name = "-".join(map(str, ("ladder", "thinned", *steps)))
+    size = 2 * LADDER[-1][1]
+    return tree(f"{name}-", size=size, batches=batches, levels=LADDER, sigmas=thinned(*steps))
 
 
 @dataclass

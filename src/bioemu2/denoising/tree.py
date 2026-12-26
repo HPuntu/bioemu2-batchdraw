@@ -72,6 +72,7 @@ def batchdraw_tree_sampler(
     levels: tuple[tuple[float, int], ...],
     gamma_0: float,
     step_scale: float,
+    sigmas: tuple[float, ...] | None = None,
 ) -> BatchAllAtomStructure:
 
     if batch.coords.shape[0] != 1: # only run for single system batch inference
@@ -85,20 +86,21 @@ def batchdraw_tree_sampler(
 
     # initialise the sampler's noise schedule
     schedule = score_model.edm_schedule
-    sigmas = edm_sample_schedule(
-        num_steps,
-        device=device,
-        sigma_min=schedule.sigma_min,
-        sigma_max=schedule.sigma_max,
-        sigma_data=schedule.sigma_data,
-        rho=rho,
-    ).tolist()
+    if sigmas is None:
+        sigmas = edm_sample_schedule(
+            num_steps,
+            device=device,
+            sigma_min=schedule.sigma_min,
+            sigma_max=schedule.sigma_max,
+            sigma_data=schedule.sigma_data,
+            rho=rho,
+        ).tolist()
 
     # determine the widths (multiplicity) of the tree at each step
     widths = tree_widths(sigmas[:-1], multiplicity, levels)
     assert len(widths) == len(sigmas) - 1, "Widths must be one less than sigmas."
     assert widths[-1] == multiplicity, "Final width must equal multiplicity."
-    for i in range(1, num_steps): # duplicates gaurd
+    for i in range(1, len(widths)): # duplicates gaurd
         if widths[i] > widths[i - 1] and sigmas[i + 1] <= _GAMMA_MIN:
             raise ValueError("Too few steps: copied trajectories would not separate.")
 
